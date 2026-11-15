@@ -1,0 +1,12 @@
+.env*
+.next/
+node_modules/
+test-results/
+playwright-report/
+coverage/
+supabase/
+scripts/
+e2e/
+tests/
+docs/
+*.tsbuildinfo
