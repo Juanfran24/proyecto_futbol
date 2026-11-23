@@ -7,13 +7,14 @@ test.afterAll(async () => {
   const db = new pg.Client({ connectionString: 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' });
   await db.connect();
   try {
+    await db.query("delete from idempotency where key::text in(select detail->>'request_key' from audit where match_id=$1)", [createdMatch]);
     await db.query('delete from payments where charge_id in(select id from charges where match_id=$1)', [createdMatch]);
     for (const t of ['charges', 'substitutions', 'attendance', 'registrations', 'guest_requests', 'publications', 'audit']) await db.query(`delete from ${t} where match_id=$1`, [createdMatch]);
     await db.query('delete from matches where id=$1', [createdMatch]);
   } finally { await db.end(); }
 });
 
-test('recorrido móvil: crear, convocar, jugar, repartir y cobrar deuda después de finalizar', async ({ page }, info) => {
+test('recorrido móvil: crear, convocar, jugar, repartir y cobrar deuda después de finalizar', async ({ page, testRoster }, info) => {
   page.on('dialog', dialog => dialog.accept());
   await page.goto('/');
   await page.getByLabel('Correo', { exact: true }).fill('organizador@example.test');
@@ -33,7 +34,7 @@ test('recorrido móvil: crear, convocar, jugar, repartir y cobrar deuda después
   const roster = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Inscribir desde el padrón', exact: true }) });
   const list = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Lista de participantes', exact: true }) });
   for (const name of ['Ana', 'Bruno']) {
-    await roster.getByLabel('Jugador', { exact: true }).selectOption({ label: name });
+    await roster.getByLabel('Jugador', { exact: true }).selectOption(testRoster.players.find(p => p.name === name)!.id);
     await roster.getByRole('button', { name: 'Confirmar por el jugador', exact: true }).click();
     await expect(list.getByText(name, { exact: true })).toBeVisible();
   }
@@ -100,8 +101,8 @@ test('recorrido móvil: crear, convocar, jugar, repartir y cobrar deuda después
   await expect(page.getByRole('textbox', { name: 'Listado oficial de cierre', exact: true })).toHaveValue(/versión 1/);
 });
 
-test('jugador activa navegador sin cuenta, no ve cobros y recibe aviso offline', async ({ page, context, fixtureMatch }) => {
-  await page.goto('/invite#token=demo-invitacion-ana-solo-local-000000000000000000');
+test('jugador activa navegador sin cuenta, no ve cobros y recibe aviso offline', async ({ page, context, fixtureMatch, testRoster }) => {
+  await page.goto(`/invite#token=${testRoster.invitation}`);
   await page.getByRole('button', { name: 'Activar en este navegador' }).click();
   await expect(page.getByText(/Acceso activado/)).toBeVisible();
   const cookie = (await context.cookies()).find(c => c.name === 'player_session');

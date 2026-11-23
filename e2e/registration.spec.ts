@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 import pg from 'pg';
 
 let matchId: string | undefined;
@@ -13,7 +13,7 @@ test.afterAll(async () => {
   } finally { await db.end(); }
 });
 
-test('cuatro cambios, dos mensajes con un enlace y registro propio con acompañante', async ({ page, browser }, info) => {
+test('cuatro cambios, dos mensajes con un enlace y registro propio con acompañante', async ({ page, browser, testRoster }, info) => {
   await page.goto('/');
   await page.getByLabel('Correo', { exact: true }).fill('organizador@example.test');
   await page.getByLabel('Contraseña', { exact: true }).fill('FutbolDemo2026!');
@@ -56,7 +56,7 @@ test('cuatro cambios, dos mensajes con un enlace y registro propio con acompaña
     await expect(requests.getByText('Viene con: Visitante Uno', { exact: true })).toBeVisible();
     for (const [name, existing] of [['Visitante Uno', 'Camilo'], ['Amigo Uno', 'Daniela']]) {
       const form = requests.locator('form').filter({ has: page.getByRole('heading', { name: new RegExp(`^${name}`) }) });
-      await form.getByLabel('¿Ya existe? Reutiliza su ficha', { exact: true }).selectOption({ label: existing });
+      await form.getByLabel('¿Ya existe? Reutiliza su ficha', { exact: true }).selectOption(testRoster.players.find(p => p.name === existing)!.id);
       await form.getByRole('button', { name: 'Aprobar', exact: true }).click();
       await expect(form).toHaveCount(0);
     }

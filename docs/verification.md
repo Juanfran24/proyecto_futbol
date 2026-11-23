@@ -76,6 +76,13 @@ Se volvió a ejecutar el recorrido completo después de incorporar la navegació
 - Sin desbordamiento a 320/390/768/1280px y captura revisada en `test-results/`. En total, **7 unitarias y 9 pruebas de navegador** aprobadas, además del recorrido SQL anterior y las nuevas pruebas de participación. Lint, tipos, build y SQL lint correctos; 0 vulnerabilidades reportadas.
 - La guía para publicar la primera versión con cuentas propias, sin compartir secretos por chat ni subir datos ficticios, está en `docs/deployment.md`. El despliegue remoto aún no se ha realizado.
 
+### Padrón inicial sin datos ficticios · 14 de noviembre de 2026
+
+- Se eliminaron de Supabase local los 18 jugadores originales de demostración, una invitación y sus 11 sesiones. Antes de borrar se comprobaron UUID y nombres exactos y la ausencia de inscripciones, asistencia, sustituciones, solicitudes, cambios de grupo y cargos asociados. La transacción verificó que los partidos no cambiaran.
+- Se conservó el organizador y el partido `dcab8e73-f53c-4196-815c-813a3bd3d16f` («Fútbol los lunes 10PM», ABIERTO). No se reseteó la base ni se modificó el proyecto remoto.
+- `seed.sql` ya no incorpora jugadores ni invitaciones. Las pruebas de navegador generan fichas con UUID aleatorios e invitaciones temporales; la prueba SQL de capacidad también genera sus propios jugadores.
+- Ejecutados después del cambio: lint, typecheck, build, 7 pruebas unitarias, integración SQL completa y 9 pruebas de navegador, todos correctos. Comprobación final tras limpiar fixtures: 0 jugadores, 0 invitaciones, 0 sesiones personales, 1 organizador y únicamente el partido del usuario.
+
 ## Alcance de lo no verificado
 
 - **No se desplegó ni probó en Supabase remoto/Vercel:** no se proporcionaron cuentas, proyecto ni permisos de despliegue. `README.md` detalla migración, primer organizador y variables para hacerlo sin servicios pagos.
@@ -83,3 +90,52 @@ Se volvió a ejecutar el recorrido completo después de incorporar la navegació
 - No se han activado ni probado funcionalidades de fases futuras (IA, equidad y descuento); solo quedan documentadas.
 
 No quedó bloqueada ninguna de las pruebas de integración solicitadas por falta de dependencias: se instalaron Chromium y la CLI y se levantó Supabase local con Docker.
+
+## Despliegue incremental y QA · 22 de noviembre de 2026
+
+Esta entrada añade evidencia de una operación posterior a las entradas históricas que indicaban que aún no había despliegue remoto. El procedimiento está en la [guía canónica de despliegue](deployment.md).
+
+### Evidencia de la operación remota
+
+- El dry-run listó únicamente las migraciones **005 → 006 → 007**, sin seed ni roles. Se generaron exportaciones separadas del esquema `public` y sus datos; no incluyeron Auth y **no se ensayó un restore**.
+- Se confirmó la aplicación de las tres migraciones antes de publicar la app. El despliegue de Vercel quedó **READY** en el **alias de producción**.
+- Smoke **anónimo, sin sesión** por el alias: GET de la página del partido y consulta API `view`, ambos **HTTP 200**.
+- Antes y después se observaron los mismos indicadores del partido: **ABIERTO, v0, sin inicio y 15 inscripciones**. Son comprobaciones puntuales; no demuestran identidad de todas las filas ni validan acceso privado o flujos de organizador en producción.
+
+### QA histórico de la entrega operativa · 22 de noviembre de 2026
+
+- **Pruebas del implementador:** lint, comprobación de tipos, build, **7 pruebas unitarias**, integración SQL y **18 E2E en Chromium sobre Windows**, correctos. Los recorridos con viewport móvil emulado no certifican Safari ni dispositivos físicos; no se probaron.
+- **Revisiones estáticas independientes:** evidencia separada de la ejecución del implementador. No cuentan como reejecución independiente de suites ni como smoke privado en producción.
+
+## QA de la entrega documental · 23 de noviembre de 2026
+
+Estas comprobaciones se limitan al workspace local de Windows. No se consultaron servicios remotos, no se publicó y no se revalidó el estado actual de producción.
+
+### Primera pasada documental
+
+| Comando | Resultado |
+|---|---|
+| `git diff --check` | Correcto; el chequeo adicional validó baseline documental, 18 enlaces/anclas y el filtro de privacidad del contenido propio. |
+| `npm run lint` | Correcto. |
+| `node node_modules/typescript/bin/tsc --noEmit --incremental false` | Correcto. |
+| `npm test` | 7/7 unitarias. |
+| `npm run build` | Correcto en copia temporal sin archivos de entorno; aviso de dos lockfiles por el aislamiento. |
+| `node scripts/all-integration.mjs` | Cinco suites correctas. Antes de escribir, una sonda de solo lectura comprobó la identidad del clúster Docker local y las migraciones 001–007. Sin cargar `.env.local`; los conteos de control coincidieron antes y después. |
+
+### Ronda de corrección documental
+
+| Comando reejecutado | Resultado |
+|---|---|
+| `git diff --check` | Correcto; comprobación adicional de alcance, historial, enlaces/anclas y privacidad de los cambios. |
+| `npm run lint` | Correcto. |
+| `node node_modules/typescript/bin/tsc --noEmit --incremental false` | Correcto. |
+| `npm test` | 7/7 unitarias. |
+| `npm run build` | Correcto en copia temporal sin archivos de entorno; mismo aviso de dos lockfiles. |
+| `node scripts/all-integration.mjs` | Cinco suites correctas, tras confirmar de nuevo la identidad del clúster local y las versiones 001–007. Conteos de control iguales antes y después; sin cargar `.env.local`. |
+
+- El QA revisor reportó **6/6** en un recorrido estático de los seis escenarios de la [rúbrica](../skills/operacion-segura/SKILL.md#rúbrica-de-seis-escenarios-sintéticos). Fue revisión manual, sin Gemini confirmado ni ejecutado y sin baseline de evaluación comparativo; no es una eval automatizada ni una prueba de la app.
+- **E2E no reejecutado** en ninguna pasada documental: no se verificó el backend efectivo de la app en ejecución. Los 18 E2E de Chromium en Windows corresponden al historial del 22 de noviembre. Safari, dispositivos físicos, restore y smoke privado en producción no se probaron.
+
+### Pendiente estático de E2E
+
+La revisión de [E2E móvil](../e2e/mobile.spec.ts) detectó dos huecos preexistentes, **no observados en ejecución**: la limpieza borra la auditoría del partido sin retirar antes las entradas de idempotencia asociadas a sus claves; y la limpieza solo conoce el UUID cuando la página navega al partido. Si la creación se confirma en PostgreSQL pero se pierde la respuesta y no hay navegación, puede quedar un partido que la limpieza no puede identificar. El caso existente de respuesta perdida cubre un evento posterior, no la creación. Queda pendiente comprobar los dos caminos en un backend local verificado y asegurar limpieza por UUID y claves de la propia corrida. No se modificaron las pruebas ni la app.

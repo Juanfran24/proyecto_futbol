@@ -33,15 +33,15 @@ Con Supabase local iniciado, aplica solo las migraciones pendientes:
 npx supabase migration up --local
 ```
 
-La migración `202611130002_unified_registration.sql` habilita hasta 4 cambios y el registro unificado con acompañante. Conserva los partidos, inscripciones, sesiones y pagos existentes. **No uses `db:reset` para actualizar una base con datos que quieras conservar.** En el proyecto remoto utiliza `npx supabase db push`.
+La migración `202611130002_unified_registration.sql` habilita hasta 4 cambios y el registro unificado con acompañante. Conserva los partidos, inscripciones, sesiones y pagos existentes. **No uses `db:reset` para actualizar una base con datos que quieras conservar.** Para un proyecto remoto, sigue la [guía canónica de despliegue](docs/deployment.md).
 
 `202611130003_companions_sub_only.sql` establece cambio obligatorio para los acompañantes, también al reutilizar fichas o reinscribirse. Normaliza solicitudes pendientes y no reescribe listas históricas ni partidos jugados.
 
 **Organizador ficticio local:** `organizador@example.test` / `FutbolDemo2026!`.
 
-No se crea ningún partido de ejemplo automáticamente. Crea tu partido desde **Nuevo partido**; el antiguo ejemplo del sábado se retiró para no confundirlo con encuentros reales. Las pruebas automatizadas crean partidos temporales y los eliminan al terminar.
+El padrón comienza vacío y no se crea ningún partido de ejemplo automáticamente. Las personas nuevas entran al padrón cuando el organizador aprueba su solicitud desde el enlace común del partido. Crea tu partido desde **Nuevo partido**. Las pruebas automatizadas crean sus propias fichas, invitaciones y partidos temporales y los eliminan al terminar.
 
-**Acceso de Ana, ficha ficticia local:** `/invite#token=demo-invitacion-ana-solo-local-000000000000000000`. Abre en otro perfil/navegador sin sesión de organizador. Activa el navegador y vuelve al enlace de un partido que hayas creado. Las invitaciones reales se generan con 32 bytes aleatorios y nunca reutilizan este token de prueba.
+Para probar el acceso personal, genera una invitación para una ficha real desde **Padrón** y ábrela en otro perfil/navegador sin sesión de organizador. Las invitaciones usan 32 bytes aleatorios; no hay enlaces personales de demostración permanentes.
 
 Para repetir todo desde cero **solo en tu base local de pruebas** (borra sus datos):
 
@@ -57,7 +57,7 @@ Para detener los servicios locales: `npm run db:stop`. El celular puede consulta
 
 La navegación del organizador queda fija abajo en celulares, con cinco destinos: Lista, Juego, Efectivo, Padrón y WhatsApp. Incluye búsqueda de jugadores sin depender de tildes, filtros de pagos, asistencia con controles táctiles, sugerencias de sale/entra según el minuto y confirmaciones en una hoja inferior cancelable. El reparto y las validaciones siguen siendo de PostgreSQL; la UI no confirma cambios de forma optimista.
 
-`DESIGN.md` documenta el sistema visual, accesibilidad y referentes consultados (Impeccable / UI UX Pro Max), sin nuevos servicios ni dependencias visuales. Para verificar solo la adaptación, contraste y navegación:
+`DESIGN.md` documenta el sistema visual, accesibilidad y referentes consultados (Impeccable / UI UX Pro Max), sin nuevos servicios ni dependencias visuales. Para verificar solo la adaptación, contraste y navegación, confirma primero el [backend efectivo de pruebas](skills/operacion-segura/SKILL.md#antes-de-escribir-fixtures):
 
 ```sh
 npx playwright test e2e/ui.spec.ts
@@ -93,7 +93,7 @@ La migración `202611130004_participation_groups.sql` conserva todos los datos e
 
 ## Pruebas y build
 
-Con Supabase local iniciado y migraciones aplicadas:
+Con Supabase local iniciado y migraciones aplicadas, verifica el [backend efectivo de pruebas](skills/operacion-segura/SKILL.md#antes-de-escribir-fixtures) **antes de ejecutar cualquier prueba que escriba o arranque fixtures**, incluidos los automáticos de worker. Si no lo puedes verificar, no ejecutes esas pruebas.
 
 ```sh
 npm run lint
@@ -111,36 +111,17 @@ npm audit
 
 Casos: último cupo simultáneo; invitado pendiente y nombre inválido; reutilización de padrón; promoción y cierre por hora del servidor; reemplazo versionado; 25 minutos con reingreso; corrección y evento inválido; reparto exacto; pago simultáneo/idempotente y reversión; permisos de jugador/RLS/helpers; deuda conservada y cobrada tras finalizar; canje/revocación de sesiones. Incluye concurrencia por C4, aumento idempotente de cupos, límites al reducir/cerrar e inscripción propia con acompañante atómica, sin reservas pendientes. Las pruebas unitarias verifican también que cada convocatoria tiene solo cinco líneas y el mismo único enlace.
 
-Playwright levanta Next.js automáticamente y prueba Chromium con viewport/touch de iPhone 13: recorrido organizador completo, reintento seguro, activación sin cuenta, cobros privados, desconexión, PWA y adaptación móvil. También prueba crear un partido con 4 cambios, ajustar cupos, registrar a una persona y su acompañante desde el enlace común, aprobarlos usando fichas existentes y verificar los dos textos de WhatsApp. Requiere `.env.local` local, los datos del seed disponibles y el puerto 3000 disponible. **No necesitas resetear la base:** las pruebas crean y eliminan únicamente sus propios partidos/fichas, conservando tus pruebas manuales. No las ejecutes mientras aplicas migraciones o reinicias servicios. Es emulación móvil, no certificación de Safari/iOS real. Trazas en `test-results/` (ignorado por Git).
+Playwright puede arrancar Next.js o reutilizar un servidor ya iniciado. El puerto web local no garantiza que la app use el mismo Supabase local que el runner SQL: verifica ambos según la sonda anterior antes de arrancar Playwright. Chromium con viewport/touch de iPhone 13 cubre el recorrido del organizador, reintentos, activación sin cuenta, cobros privados, desconexión, PWA, adaptación móvil y registro con acompañante; no certifica Safari/iOS real. Usa datos de prueba locales y no resetees la base ni corras pruebas durante migraciones o reinicios. La limpieza debe limitarse a los UUID propios de la corrida; consulta el [pendiente de limpieza E2E](docs/verification.md#pendiente-estático-de-e2e).
+
+Las trazas en `test-results/` están excluidas de Git. No compartas trazas crudas: reporta solo hallazgos y resultados redactados.
 
 Ver `docs/verification.md` para los resultados ejecutados. No hace falta proyecto remoto para verificarlos.
 
-## Desplegar por $0/mes
+## Desplegar con Supabase Free y Vercel Hobby
 
-La guía paso a paso, también para que el agente publique después de tus logins autorizados, está en **[docs/deployment.md](docs/deployment.md)**. No se ha desplegado automáticamente: faltan tus cuentas y proyectos remotos. **No ejecutes el seed ficticio en producción.**
+La [guía canónica de despliegue](docs/deployment.md) es la única referencia operativa para una primera instalación o actualización incremental. Usa solo destinos y operaciones autorizados.
 
-1. Crea un proyecto **Supabase Free**. Mantén Email habilitado y desactiva el registro público de usuarios (Allow new users to sign up); los jugadores no usan Auth. No actives proveedores pagos ni addons.
-2. Inicia sesión con la CLI y vincula el proyecto:
-
-   ```sh
-   npx supabase login
-   npx supabase link --project-ref TU_PROJECT_REF
-   npx supabase db push
-   ```
-
-   `db push` aplica todas las migraciones pendientes, **no** `seed.sql` salvo que pidas explícitamente incluirlo. Alternativa: ejecutar todos los archivos de migración en orden en SQL Editor, una sola vez.
-3. En Authentication → Users → Add user, crea el primer organizador con correo y contraseña segura y confirma el correo. Copia su UUID. En SQL Editor:
-
-   ```sql
-   insert into public.organizers(user_id,name)
-   values ('UUID_DEL_USUARIO_AUTH', 'Nombre del organizador');
-   ```
-
-   Repite para otras personas autorizadas. Un usuario Auth sin esta fila no puede operar. Nunca publiques la contraseña demo.
-4. Sube el código a un repositorio Git y crea un proyecto **Vercel Hobby**, framework Next.js, Node 22.x, instalación `npm ci`, build `npm run build`. Este directorio empezó vacío y **sin repositorio Git**; no se creó ni publicó un remoto por ti.
-5. Configura en Vercel `NEXT_PUBLIC_SUPABASE_URL` y `NEXT_PUBLIC_SUPABASE_ANON_KEY` con la URL y clave pública/anon del proyecto remoto. No agregues `TEST_DATABASE_URL`, contraseñas de base, `service_role` ni secret keys. Vuelve a desplegar después de cambiar variables.
-6. En Supabase Auth configura Site URL con `https://tu-app.vercel.app`. El acceso usa correo/contraseña, no necesita SMTP, magic links ni redirecciones de terceros.
-7. Ingresa por HTTPS, crea padrón y partido reales. Prueba los enlaces en otro navegador antes de compartir. Instala opcionalmente desde el menú del navegador (iOS: Compartir → Añadir a inicio). Todo dato vive en Supabase; Vercel atiende el navegador.
+La [evidencia del 22 de noviembre de 2026](docs/verification.md#despliegue-incremental-y-qa--22-de-noviembre-de-2026) documenta un despliegue histórico. No da por vigente el estado del alias, del esquema ni de la app: confírmalos mediante la guía cuando corresponda.
 
 No hay cron de pago: el candado se valida en cada operación/consulta con `clock_timestamp()` de PostgreSQL, bajo bloqueo de partido. La pantalla refresca cada 30 segundos; no depende de eso para impedir altas tardías. Con cero tráfico, el cierre se materializa en la siguiente consulta, sin aceptar confirmaciones vencidas. Las respuestas erróneas revierten su transacción; la consulta siguiente persiste el cierre.
 

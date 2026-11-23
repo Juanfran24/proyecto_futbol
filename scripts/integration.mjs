@@ -144,11 +144,10 @@ try {
   console.log('✓ 6. Jugadores sin acceso a cobros/padrón ni operaciones de organizador; RLS y helpers protegidos; finalizar conserva deuda cobrable.');
 
   const capacityMatch = await match('Integración máximo en cancha');
-  const seedPlayers = (await pool.query("select id from players where id::text like '22222222-2222-4222-8222-%' order by id limit 15")).rows;
-  assert.equal(seedPlayers.length,15);
-  for (const p of seedPlayers) await rpc('register',capacityMatch,{player_id:p.id,preference:'ANY'});
-  for (const p of seedPlayers.slice(0,14)) await rpc('attendance',capacityMatch,{player_id:p.id,present:true,initial:true});
-  await rejects(()=>rpc('attendance',capacityMatch,{player_id:seedPlayers[14].id,present:true,initial:true}),/máximo 14/i);
+  const capacityPlayers = await Promise.all(Array.from({length:15},(_,i)=>player(`Cupo ${String.fromCharCode(65+i)}`)));
+  for (const p of capacityPlayers) await rpc('register',capacityMatch,{player_id:p.id,preference:'ANY'});
+  for (const p of capacityPlayers.slice(0,14)) await rpc('attendance',capacityMatch,{player_id:p.id,present:true,initial:true});
+  await rejects(()=>rpc('attendance',capacityMatch,{player_id:capacityPlayers[14].id,present:true,initial:true}),/máximo 14/i);
   assert.equal((await view(capacityMatch)).attendance.filter(a=>a.initial).length,14);
   console.log('✓ Extra: el jugador simultáneo número 15 se rechaza y su cambio se revierte por completo.');
 

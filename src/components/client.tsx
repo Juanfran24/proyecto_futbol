@@ -1,13 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { bogota, money, roleName, splitCost, whatsapp } from '@/lib/domain';
 import type { Attendance, Match, MatchView, Registration } from '@/lib/types';
 import { Icon, type IconName } from './icons';
 import { useConfirm } from './confirmation';
-import { request, useActions, type Args } from '@/lib/client-api';
+import { PromotionRejected, PromotionSessionChanged, request, useActions, type Args } from '@/lib/client-api';
 import { ParticipationSummary } from './participation';
 function fields(e: FormEvent<HTMLFormElement>) {
   e.preventDefault(); return Object.fromEntries(new FormData(e.currentTarget));
@@ -80,32 +80,151 @@ export function Invite() {
   }}>Activar en este navegador</button>}<Notice>{notice}</Notice><p className="muted">Si cambias de navegador o pierdes el acceso, pide una invitación nueva al organizador.</p></Card>;
 }
 
+type PendingMove = { key: string; registration_id: string; expected_version: number; exchange_registration_id?: string | null };
+// Mantén el formato original de los ascensos que ya estén pendientes en esta pestaña.
+const promotionSlot = (mid: string, scope: string) => `pending-promotion:${mid}:${scope}`;
+function readPendingMove(mid: string, scope: string): PendingMove | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(promotionSlot(mid, scope)) ?? 'null');
+    const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+    if (value && typeof value.key === 'string' && uuid.test(value.key) &&
+        typeof value.registration_id === 'string' && uuid.test(value.registration_id) &&
+        Number.isInteger(value.expected_version) && value.expected_version >= 0 && value.expected_version <= 2147483647) {
+      const { key, registration_id, expected_version, exchange_registration_id } = value;
+      const move = { key, registration_id, expected_version };
+      if (exchange_registration_id === undefined) return move;
+      if (exchange_registration_id === null || typeof exchange_registration_id === 'string' && uuid.test(exchange_registration_id)) {
+        return { ...move, exchange_registration_id };
+      }
+    }
+  } catch { /* La lectura de la convocatoria no depende del almacenamiento. */ }
+  return null;
+}
+
 export function MatchScreen({ id }: { id: string }) {
   const confirm = useConfirm();
   const [view, setView] = useState<MatchView | null>(null);
   const [loadError, setLoadError] = useState('');
   const [tab, setTab] = useState('lista');
+  const sectionVisits = useRef(0);
   const [base, setBase] = useState('');
   const content = useRef<HTMLDivElement>(null);
-  const load = useCallback(async () => {
-    try { setView(await request('view', id)); setLoadError(''); }
-    catch (e) { setLoadError(e instanceof Error ? e.message : 'Sin conexión'); throw e; }
+  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
+  const [promotionBusy, setPromotionBusy] = useState(false);
+  const [promotionFeedback, setPromotionFeedback] = useState<{ scope: string; key: string; text: string } | null>(null);
+  const currentScope = useRef<string | undefined>(undefined);
+  const promotionRunning = useRef(false);
+  const promotionStatus = useRef<HTMLDivElement>(null);
+  const readSequence = useRef(0);
+  const lastRead = useRef(0);
+  const mounted = useRef(false);
+  const load = useCallback(async (ownsMove: () => boolean = () => true) => {
+    const sequence = ++readSequence.current;
+    try {
+      const latest: MatchView = await request('view', id);
+      if (mounted.current && ownsMove() && sequence > lastRead.current) {
+        lastRead.current = sequence;
+        const scope = latest.organizer ? latest.promotion_scope : undefined;
+        currentScope.current = scope;
+        setPendingMove(scope ? readPendingMove(id, scope) : null);
+        setBase(window.location.origin);
+        setView(latest);
+        setLoadError('');
+      }
+      return latest;
+    } catch (e) {
+      if (mounted.current && ownsMove() && sequence > lastRead.current) { lastRead.current = sequence; setLoadError(e instanceof Error ? e.message : 'Sin conexión'); }
+      throw e;
+    }
   }, [id]);
   useEffect(() => {
-    let active = true;
-    void request('view', id).then(d => { if (active) { setView(d); setBase(window.location.origin); } }).catch(e => { if (active) setLoadError(e instanceof Error ? e.message : 'Sin conexión'); });
-    return () => { active = false; };
-  }, [id]);
+    mounted.current = true;
+    let firstRead = true;
+    void Promise.resolve().then(async () => { if (firstRead) await load(); }).catch(() => {});
+    return () => { firstRead = false; mounted.current = false; };
+  }, [load]);
   // Consultar periódicamente materializa el candado con reloj de PostgreSQL, sin cron.
   useEffect(() => { const t = setInterval(() => { void load().catch(() => {}); }, 30000); return () => clearInterval(t); }, [load]);
-  const { run, busy, notice } = useActions(id, load);
+  const { run, busy: actionBusy, notice } = useActions(id, async () => { await load(); });
+  const busy = actionBusy || promotionBusy;
+  async function submitMove(operation: PendingMove, scope: string, name: string | undefined) {
+    if (!mounted.current || promotionRunning.current || currentScope.current !== scope) return;
+    const restoreListFocus = tab === 'lista';
+    const submittingVisit = sectionVisits.current;
+    const { key, ...args } = operation;
+    const slot = promotionSlot(id, scope);
+    const isDemotion = args.exchange_registration_id !== undefined;
+    const action = isDemotion ? 'demote_confirmed_starter' : 'promote_confirmed_sub';
+    const label = !isDemotion ? 'Ascenso' : args.exchange_registration_id ? 'Intercambio' : 'Paso a cambio';
+    const storedKey = () => readPendingMove(id, scope)?.key;
+    const isCurrent = () => mounted.current && currentScope.current === scope;
+    const ownsMove = () => isCurrent() && storedKey() === key;
+    const existing = storedKey();
+    if (existing && existing !== key) return;
+    const tell = (text: string) => setPromotionFeedback({ scope, key, text });
+    let focus = false;
+    function finish() {
+      // La respuesta de otra instancia (o de una operación anterior) no posee este slot.
+      if (!ownsMove()) return false;
+      try { sessionStorage.removeItem(slot); } catch { /* Si el navegador impide borrar, otro replay sigue siendo seguro. */ }
+      setPendingMove(previous => previous?.key === key ? null : previous);
+      focus = true;
+      return true;
+    }
+    try {
+      // Escribe antes del envío: una recarga puede ocurrir con la solicitud aún en curso.
+      sessionStorage.setItem(slot, JSON.stringify(operation));
+    } catch {
+      tell('No se pudo guardar el reintento en esta pestaña. No se envió el cambio.');
+      return;
+    }
+    promotionRunning.current = true;
+    setPendingMove(operation);
+    setPromotionBusy(true);
+    tell('Guardando el cambio en la lista oficial…');
+    try {
+      const receipt = await request(action, id, { ...args, scope }, key);
+      if (!ownsMove()) return;
+      if (receipt?.registration_id !== args.registration_id || receipt.exchange_registration_id !== args.exchange_registration_id ||
+          !Number.isInteger(receipt.version)) throw new Error();
+      const latest = await load(ownsMove);
+      if (!latest.organizer || latest.promotion_scope !== scope || (latest.publication?.version ?? 0) < receipt.version) throw new Error();
+      if (finish()) tell(`${label}${name ? ` de ${name}` : ''}${isDemotion ? '' : ' a titular'} confirmado en la versión ${receipt.version}.`);
+    } catch (e) {
+      if (!ownsMove()) return;
+      if (e instanceof PromotionRejected) {
+        const refreshed = await load(ownsMove).then(() => true, () => false);
+        if (finish()) tell(`No se aplicó el cambio. ${e.message} ${refreshed ? 'Revisa la lista antes de elegir y confirmar de nuevo.' : 'Usa Actualizar antes de elegir de nuevo.'}`);
+      } else if (e instanceof PromotionSessionChanged) {
+        // No borres la operación de la sesión anterior ni la expongas a la sesión nueva.
+        currentScope.current = undefined;
+        setPendingMove(previous => previous?.key === key ? null : previous);
+        setView(previous => previous && { ...previous, promotion_scope: undefined, promotion: undefined, demotion: undefined });
+        await load(() => storedKey() === key).catch(() => {});
+      } else {
+        tell(`No se pudo verificar el ${label.toLowerCase()}${name ? ` de ${name}` : ''}. Reintenta la confirmación sin cambiar la elección.`);
+        focus = true;
+      }
+    } finally {
+      promotionRunning.current = false;
+      if (mounted.current) setPromotionBusy(false);
+      if (focus && restoreListFocus) requestAnimationFrame(() => {
+        const pendingKey = storedKey();
+        if (sectionVisits.current === submittingVisit && isCurrent() && (!pendingKey || pendingKey === key)) promotionStatus.current?.focus();
+      });
+    }
+  }
   if (!view) return loadError ? <Card title="No pudimos abrir el partido"><Notice>{loadError}</Notice><Button onClick={() => { void load().catch(() => {}); }}>Reintentar</Button></Card> : <div className="skeleton-card" role="status" aria-label="Cargando convocatoria"><span /><span /><span /></div>;
   const { match: m, registrations: rs } = view;
+  const scope = view.organizer ? view.promotion_scope : undefined;
+  const promotionNotice = scope && (promotionFeedback?.scope === scope && (!pendingMove || pendingMove.key === promotionFeedback.key)
+    ? promotionFeedback.text : pendingMove && 'Quedó un movimiento de la lista oficial por verificar. Reintenta la confirmación sin cambiar la elección.');
   const confirmed = rs.filter(r => ['STARTER', 'SUB'].includes(r.role));
   const pending = view.charges?.filter(c => !c.payment_id).length ?? 0;
   const requests = view.requests?.filter(r => r.status === 'PENDING').length ?? 0;
   const tabs: [string, string, IconName][] = [['lista', 'Convocatoria', 'users'], ['juego', 'Juego', 'play'], ['cobros', 'Efectivo', 'cash'], ['padron', 'Padrón', 'book'], ['mensajes', 'WhatsApp', 'chat']];
   function navigate(section: string) {
+    sectionVisits.current++;
     setTab(section);
     requestAnimationFrame(() => { content.current?.scrollIntoView({ block: 'start' }); content.current?.focus({ preventScroll: true }); });
   }
@@ -116,11 +235,27 @@ export function MatchScreen({ id }: { id: string }) {
     <Notice>{busy ? 'Guardando… Espera la confirmación del servidor.' : loadError ? `Sin conexión o lectura fallida: ${loadError}. Los datos mostrados pueden estar desactualizados.` : notice}</Notice>
     <div className="toolbar match-tools"><Button disabled={busy} onClick={() => { void load().catch(() => {}); }}><Icon name="refresh" />Actualizar</Button>{view.organizer && m.status === 'ABIERTO' && <Button disabled={busy} onClick={async () => { if (await confirm('¿Cerrar la convocatoria y publicar la lista oficial? Después del cierre, solo los organizadores podrán aprobar reemplazos.')) void run('close'); }}><Icon name="lock" />Cerrar convocatoria ahora</Button>}</div>
     {view.organizer && <nav className="tabs" aria-label="Secciones del partido">{tabs.map(([key, label, icon]) => <button key={key} aria-label={label} aria-pressed={tab === key} onClick={() => navigate(key)}><span className="nav-icon"><Icon name={icon} />{((key === 'lista' && requests > 0) || (key === 'cobros' && pending > 0)) && <span className="nav-badge" aria-hidden="true">{key === 'lista' ? requests : pending}</span>}</span><span className={key === 'lista' ? 'nav-label-long' : ''}>{label}</span>{key === 'lista' && <span className="nav-label-mobile" aria-hidden="true">Lista</span>}</button>)}</nav>}
-    <div ref={content} className="section-content" tabIndex={-1}>
+     <div ref={content} className="section-content" tabIndex={-1}>
+     {promotionNotice && <div className="promotion-status" ref={promotionStatus} tabIndex={-1} role="group" aria-label="Estado del movimiento de la lista oficial">
+       <Notice>{promotionNotice}</Notice>
+        {scope && pendingMove && <Button disabled={busy} onClick={() => { void submitMove(pendingMove, scope, rs.find(r => r.id === pendingMove.registration_id)?.name); }}>Reintentar confirmación</Button>}
+     </div>}
     {view.organizer && tab === 'lista' && <div className="next-step"><div><strong>{m.status === 'ABIERTO' ? 'Que nadie se quede sin enterarse.' : m.status === 'CERRADO_CANDADO' ? 'Lista cerrada. A preparar el arranque.' : m.status === 'FINALIZADO' ? 'El partido terminó. Las cuentas siguen.' : m.game_reviewed ? 'Registro revisado. Vamos con las cuentas.' : 'Concéntrate en el juego.'}</strong><p>{m.status === 'ABIERTO' ? `${requests ? `${requests} solicitudes por revisar. ` : ''}Comparte el enlace y confirma a tu equipo.` : m.status === 'CERRADO_CANDADO' ? 'Marca quién llegó y quién empieza en cancha.' : m.status === 'FINALIZADO' ? `${pending} pagos pendientes. Puedes cobrarlos aquí.` : m.game_reviewed ? 'Revisa el reparto antes de fijar los cargos.' : 'Registra cada cambio. Los minutos se calculan por ti.'}</p></div><button type="button" onClick={() => navigate(m.status === 'ABIERTO' ? 'mensajes' : m.status === 'CERRADO_CANDADO' || !m.game_reviewed && m.status !== 'FINALIZADO' ? 'juego' : 'cobros')}>{m.status === 'ABIERTO' ? 'Compartir' : m.status === 'CERRADO_CANDADO' ? 'Asistencia' : m.status === 'FINALIZADO' || m.game_reviewed ? 'Ver cobros' : 'Ir al juego'}<Icon name="arrow" /></button></div>}
     {!view.organizer && <RegistrationPanel view={view} run={run} busy={busy} />}
     {(!view.organizer || tab === 'lista') && <>
-      <Participants view={view} run={run} busy={busy} />
+        <Participants view={view} run={run} busy={busy} movementDisabled={!scope || !!pendingMove || !!loadError} promote={async r => {
+          if (scope && await confirm(`¿Pasar a ${r.name} de cambio a titular? Se publicará una nueva versión de la lista oficial sin mover a nadie más.`)) {
+            void submitMove({ registration_id: r.id, expected_version: m.version, key: crypto.randomUUID() }, scope, r.name);
+          }
+        }} demote={async (r, position, incoming) => {
+          const description = incoming ? `${r.name} pasará a cambio C${position} y ${incoming.name} pasará a titular.`
+            : `${r.name} pasará a cambio C${position}. Nadie subirá a titular ni saldrá de la espera.`;
+          if (scope && await confirm(`${description} Se publicará una nueva versión de la lista oficial.`)) {
+            await submitMove({
+              key: crypto.randomUUID(), registration_id: r.id, expected_version: m.version, exchange_registration_id: incoming?.id ?? null
+            }, scope, r.name);
+          }
+        }} />
       {view.organizer && <>
         <Card title="Inscribir desde el padrón"><form onSubmit={e => { void run('register', fields(e)); }}><PlayerSelect name="player_id" players={(view.players ?? []).map(p => ({ player_id: p.id, name: p.name }))} label="Jugador" /><Preference /><button disabled={busy || m.status !== 'ABIERTO'}>Confirmar por el jugador</button></form></Card>
         {m.status === 'ABIERTO' && <Card title="Cupos de cambios"><form key={m.sub_limit} onSubmit={e => { const data = fields(e); void run('set_sub_limit', { sub_limit: Number(data.sub_limit) }); }}><label>Cantidad de cambios<select name="sub_limit" aria-label="Cantidad de cambios" defaultValue={m.sub_limit}><option value="2">2 cambios</option><option value="3">3 cambios</option><option value="4">4 cambios</option></select></label><p className="muted">Puedes habilitar hasta C4 mientras la convocatoria siga abierta. Aumentar cupos promueve a las siguientes personas elegibles.</p><button disabled={busy}>Actualizar cambios</button></form></Card>}
@@ -179,16 +314,76 @@ function Search({ label, value, onChange }: { label: string; value: string; onCh
   const id = useId();
   return <div className="search-field"><label className="sr-only" htmlFor={id}>{label}</label><Icon name="search" /><input id={id} type="search" placeholder={label} value={value} onChange={e => onChange(e.target.value)} autoComplete="off" /></div>;
 }
-function Participants({ view, run, busy }: Controls) {
+function Participants({ view, run, busy, movementDisabled, promote, demote }: Controls & {
+  movementDisabled: boolean;
+  promote: (r: Registration) => Promise<void>;
+  demote: (r: Registration, position: number, incoming?: Registration) => Promise<void>;
+}) {
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
+  const [exchange, setExchange] = useState<{ id: string; version: number; opener: HTMLButtonElement } | null>(null);
   const rs = view.registrations.filter(r => normalizeName(r.name).includes(normalizeName(search)));
-  return <Card title="Lista de participantes"><p className="muted">Por orden de confirmación. La espera no es un cupo confirmado.</p>{view.registrations.length > 6 && <Search label="Buscar participante" value={search} onChange={setSearch} />}
+  const options = view.promotion;
+  const demotion = view.demotion;
+  const showMovement = view.organizer && view.match.status === 'CERRADO_CANDADO';
+  const candidates = (demotion?.candidates ?? []).flatMap(id => {
+    const r = view.registrations.find(r => r.id === id);
+    return r?.sub_position ? [r] : [];
+  });
+  return <Card title="Lista de participantes"><p className="muted">Por orden de confirmación. La espera no es un cupo confirmado.</p>
+    {showMovement && <><p className="muted">{!options ? 'No se pudo verificar el cupo de titular. Actualiza la lista.' : options.blocked ?? 'Hay cupo de titular. Puedes elegir un cambio confirmado que acepte jugar de titular.'}</p>
+      <p className="muted">{!demotion ? 'No se pudo verificar el cupo de cambio. Actualiza la lista.' : demotion.blocked ??
+        (demotion.free_position ? `C${demotion.free_position} es el primer cambio libre. Pasar a alguien a cambio no mueve la espera.` : 'Los cambios están llenos. Para pasar a un titular a cambio, elige quién ocupará su lugar.')}</p></>}
+    {view.registrations.length > 6 && <Search label="Buscar participante" value={search} onChange={setSearch} />}
     {!view.registrations.length ? <EmptyState title="El equipo se está armando">Comparte la convocatoria o inscribe a alguien del padrón para empezar.</EmptyState> : !rs.length ? <EmptyState title="No encontramos ese nombre">Prueba con otro nombre o borra la búsqueda.</EmptyState> : ['STARTER', 'SUB', 'WAIT', 'CANCELLED'].map(role => {
       const group = rs.filter(r => r.role === role);
-      return group.length > 0 && <div className={`roster-group roster-group--${role.toLowerCase()}`} key={role}><h3>{roleName(role)}<span className="count-badge">{group.length}</span></h3>{group.map(r => <div key={r.id} className="row participant-row"><Avatar name={r.name} /><div className="row-main"><strong>{r.name}</strong><small>{roleName(r.role, r.sub_position)}{r.preference === 'SUB_ONLY' ? ' · Solo cambio' : ''}</small></div>{view.organizer && r.role !== 'CANCELLED' && ['ABIERTO', 'CERRADO_CANDADO'].includes(view.match.status) && <Button disabled={busy} danger onClick={async () => { if (await confirm(`¿Registrar la baja de ${r.name}? No hay penalización.`)) void run('cancel', { player_id: r.player_id }); }}>Baja</Button>}</div>)}</div>;
+      return group.length > 0 && <div className={`roster-group roster-group--${role.toLowerCase()}`} key={role}><h3>{roleName(role)}<span className="count-badge">{group.length}</span></h3>{group.map(r => {
+        const promotionBlock = showMovement && r.role === 'SUB' ? options?.candidates[r.id] : undefined;
+        const demotionBlock = showMovement && r.role === 'STARTER' ? demotion?.starter_blocks?.[r.id] : undefined;
+        const reason = promotionBlock ?? demotionBlock;
+        const canDemote = showMovement && r.role === 'STARTER' && demotion?.blocked === null && !demotionBlock;
+        return <Fragment key={r.id}><div className="row participant-row"><Avatar name={r.name} /><div className="row-main"><strong>{r.name}</strong><small>{roleName(r.role, r.sub_position)}{r.preference === 'SUB_ONLY' ? ' · Solo cambio' : ''}</small>
+          {reason && <small className="promotion-reason">{reason}</small>}
+        </div>
+          {view.organizer && r.role !== 'CANCELLED' && ['ABIERTO', 'CERRADO_CANDADO'].includes(view.match.status) && <div className="participant-actions">
+            {promotionBlock === null && options?.blocked === null && <button className="secondary" type="button" aria-label={`Pasar a titular: ${r.name}`} disabled={busy || movementDisabled} onClick={() => { void promote(r); }}>Pasar a titular</button>}
+            {canDemote && <button className="secondary" type="button" aria-label={`Pasar a cambio: ${r.name}`} disabled={busy || movementDisabled}
+              aria-expanded={demotion.free_position === null ? exchange?.id === r.id && exchange.version === view.match.version : undefined}
+              onClick={e => {
+                if (demotion.free_position !== null) void demote(r, demotion.free_position);
+                else setExchange({ id: r.id, version: view.match.version, opener: e.currentTarget });
+              }}>Pasar a cambio</button>}
+            <Button disabled={busy} danger onClick={async () => { if (await confirm(`¿Registrar la baja de ${r.name}? No hay penalización.`)) void run('cancel', { player_id: r.player_id }); }}>Baja</Button>
+          </div>}
+        </div>
+        {canDemote && demotion.free_position === null && exchange?.id === r.id && exchange.version === view.match.version &&
+          <ExchangeChoice key={exchange.version} person={r} candidates={candidates} disabled={busy || movementDisabled}
+            cancel={() => { setExchange(null); exchange.opener.focus(); }}
+            choose={incoming => { if (incoming.sub_position) void demote(r, incoming.sub_position, incoming); }} />}
+        </Fragment>;
+      })}</div>;
     })}
   </Card>;
+}
+function ExchangeChoice({ person, candidates, disabled, cancel, choose }: {
+  person: Registration; candidates: Registration[]; disabled: boolean; cancel: () => void; choose: (incoming: Registration) => void;
+}) {
+  const [choice, setChoice] = useState('');
+  const select = useRef<HTMLSelectElement>(null);
+  useEffect(() => { select.current?.focus(); }, []);
+  return <form className="request" onSubmit={e => {
+    e.preventDefault();
+    const incoming = candidates.find(r => r.id === choice);
+    if (!disabled && incoming) choose(incoming);
+  }}>
+    <label>¿Quién pasa a titular en lugar de {person.name}?
+      <select ref={select} required disabled={disabled} value={choice} onChange={e => setChoice(e.target.value)}>
+        <option value="">Elige un cambio</option>
+        {candidates.map(r => <option key={r.id} value={r.id}>C{r.sub_position} · {r.name}</option>)}
+      </select>
+    </label>
+    <div className="toolbar"><Button onClick={cancel}>Cancelar elección</Button><button disabled={disabled || !choice}>Revisar intercambio</button></div>
+  </form>;
 }
 
 function Game({ view, run, busy }: Controls) {

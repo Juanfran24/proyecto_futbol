@@ -1,5 +1,7 @@
 # Reglas del proyecto
 
+Entrada operativa: [skill de despliegue y verificación](skills/operacion-segura/SKILL.md).
+
 - Next.js App Router, React, TypeScript estricto y npm (conservar package-lock.json).
 - Interfaz y mensajes en español, móvil primero. Fechas UTC; presentación America/Bogota.
 - Supabase Free y Vercel Hobby; sin servicios pagos, bots, transferencias ni comprobantes.

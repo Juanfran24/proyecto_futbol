@@ -9,3 +9,6 @@ supabase/.branches/
 test-results/
 playwright-report/
 .vercel/
+
+.vercel
+.env*

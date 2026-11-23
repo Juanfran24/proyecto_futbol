@@ -28,6 +28,9 @@ export type Charge = { id: string; player_id: string; amount: number; payment_id
 export type MatchView = {
   match: Match; registrations: Registration[]; me: string | null; organizer: boolean;
   publication: { version: number; created_at: string; roster: Registration[] } | null;
+  promotion?: { blocked: string | null; candidates: Partial<Record<string, string | null>> };
+  demotion?: { blocked: string | null; free_position: number | null; candidates: string[]; starter_blocks: Partial<Record<string, string>> };
+  promotion_scope?: string;
   players?: Player[];
   invitations?: { id: string; player_id: string; revoked_at: string | null }[];
   requests?: { id: string; name: string; preference: string; status: string; requested_player_id?: string | null; inviter_player_id?: string | null; inviter_request_id?: string | null }[];
