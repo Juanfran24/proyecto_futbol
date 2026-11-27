@@ -30,6 +30,12 @@ export async function POST(req: Request) {
     if (raw.length > 16384) throw new Error('Solicitud demasiado grande');
     const body = input.parse(JSON.parse(raw));
     const db = await supabase();
+    if (body.action === 'search_players') {
+      const { query } = z.object({ query: z.string().trim().min(2).max(60) }).parse(body.args);
+      const { data, error } = await db.rpc('search_players', { mid: z.uuid().parse(body.mid), query });
+      if (error) return NextResponse.json({ error: 'No se pudo consultar el listado.' }, { status: 400, headers });
+      return NextResponse.json(data ?? [], { headers });
+    }
     if (body.action === 'promote_confirmed_sub' || body.action === 'demote_confirmed_starter') {
       const { scope, ...args } = (body.action === 'promote_confirmed_sub' ? promotionInput : demotionInput).parse(body.args);
       if (scope !== await promotionScope(db)) {

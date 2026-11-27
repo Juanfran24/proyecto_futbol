@@ -280,6 +280,8 @@ function RegistrationPanel({ view, run, busy }: Controls) {
   const confirm = useConfirm();
   const [bringGuest, setBringGuest] = useState(false);
   const [sent, setSent] = useState<{ ownPending: boolean; guestPending: boolean } | null>(null);
+  const [selfPlayer, setSelfPlayer] = useState<{ id: string | null; name: string }>({ id: null, name: '' });
+  const [guestPlayer, setGuestPlayer] = useState<{ id: string | null; name: string }>({ id: null, name: '' });
   const me = view.registrations.find(r => r.player_id === view.me);
   const registered = !!me && me.role !== 'CANCELLED';
   const canApply = ['ABIERTO', 'CERRADO_CANDADO'].includes(view.match.status);
@@ -291,15 +293,23 @@ function RegistrationPanel({ view, run, busy }: Controls) {
       {view.match.status === 'CERRADO_CANDADO' && <p className="warning">La convocatoria ya cerró. Las nuevas solicitudes solo pueden entrar como reemplazos aprobados por el organizador.</p>}
       {sent?.guestPending ? <p className="warning">La solicitud de tu invitado está pendiente de aprobación y no reserva cupo.</p> : <form onSubmit={async e => {
         const data = fields(e);
-        const result = await run('join', { ...(!view.me ? { name: data.name } : {}), preference: data.preference ?? 'ANY', bring_guest: bringGuest, ...(bringGuest ? { guest_name: data.guest_name } : {}) });
+        const result = await run('join', {
+          ...(!view.me ? { name: selfPlayer.name.trim(), ...(selfPlayer.id ? { requested_player_id: selfPlayer.id } : {}) } : {}),
+          preference: data.preference ?? 'ANY', bring_guest: bringGuest,
+          ...(bringGuest ? { guest_name: guestPlayer.name.trim(), ...(guestPlayer.id ? { guest_requested_player_id: guestPlayer.id } : {}) } : {})
+        });
         if (result && typeof result === 'object' && 'self_status' in result) {
           setSent({ ownPending: result.self_status === 'PENDING', guestPending: 'guest_request_id' in result && !!result.guest_request_id });
           setBringGuest(false);
+          setSelfPlayer({ id: null, name: '' });
+          setGuestPlayer({ id: null, name: '' });
         }
       }}>
-        {!registered && <>{!view.me && <label>Tu nombre y apellido<input name="name" required minLength={2} maxLength={60} pattern="[^+0-9]+" placeholder="Un nombre individual, sin +1" autoComplete="name" /></label>}<Preference />{!immediate && <p className="muted">No necesitas cuenta. El organizador revisará tu inscripción antes de confirmar un cupo.</p>}</>}
-        <label className="check guest-toggle"><input type="checkbox" checked={bringGuest} onChange={e => setBringGuest(e.target.checked)} disabled={busy} />Voy a llevar un invitado</label>
-        {bringGuest && <fieldset className="guest-fields"><legend>Datos de tu invitado</legend><label>Nombre y apellido de tu invitado<input name="guest_name" required minLength={2} maxLength={60} pattern="[^+0-9]+" placeholder="Nombre individual, sin +1" autoComplete="off" /></label><p className="pill">Los invitados van exclusivamente de cambio.</p><p className="muted">Su solicitud requiere aprobación. Si no hay cupo de cambio, quedará en espera aunque haya puestos de titular libres.</p></fieldset>}
+        {!registered && <>{!view.me && <PlayerAutocomplete matchId={view.match.id} name="name" label="Tu nombre y apellido"
+          placeholder="Busca tu nombre o escribe uno nuevo" autoComplete="name" disabled={busy} value={selfPlayer} onChange={setSelfPlayer} />}<Preference />{!immediate && <p className="muted">No necesitas cuenta. El organizador revisará tu inscripción antes de confirmar un cupo.</p>}</>}
+        <label className="check guest-toggle"><input type="checkbox" checked={bringGuest} onChange={e => { setBringGuest(e.target.checked); if (!e.target.checked) setGuestPlayer({ id: null, name: '' }); }} disabled={busy} />Voy a llevar un invitado</label>
+        {bringGuest && <fieldset className="guest-fields"><legend>Datos de tu invitado</legend><PlayerAutocomplete matchId={view.match.id} name="guest_name" label="Nombre y apellido de tu invitado"
+          placeholder="Busca su nombre o escribe uno nuevo" autoComplete="off" disabled={busy} value={guestPlayer} onChange={setGuestPlayer} /><p className="pill">Los invitados van exclusivamente de cambio.</p><p className="muted">Su solicitud requiere aprobación. Si no hay cupo de cambio, quedará en espera aunque haya puestos de titular libres.</p></fieldset>}
         {(!registered || bringGuest) && <button disabled={busy}>{busy ? 'Enviando…' : registered ? 'Enviar solicitud de mi invitado' : immediate ? 'Confirmar mi participación' : 'Solicitar inscripción'}<Icon name="arrow" /></button>}
       </form>}
       {!view.me && <details className="helper-details"><summary>Ya tengo una invitación personal</summary><p>Ábrela para activar este navegador y vuelve al mismo enlace del partido. Así podrás confirmar en un toque.</p></details>}
@@ -307,6 +317,82 @@ function RegistrationPanel({ view, run, busy }: Controls) {
     {registered && view.match.status === 'ABIERTO' && <Button danger disabled={busy} onClick={async () => { if (await confirm('¿Dar de baja tu inscripción? No hay penalización y tu cupo quedará disponible.')) { const result = await run('cancel'); if (result) setSent(null); } }}>Dar de baja</Button>}
     {registered && view.match.status === 'CERRADO_CANDADO' && <p className="muted">Para dar de baja tu inscripción, contacta al organizador. No hay penalización.</p>}
   </Card>;
+}
+
+type PlayerSuggestion = { id: string; name: string };
+function PlayerAutocomplete({ matchId, name, label, placeholder, autoComplete, disabled, value, onChange }: {
+  matchId: string; name: string; label: string; placeholder: string; autoComplete: string; disabled: boolean;
+  value: { id: string | null; name: string }; onChange: (next: { id: string | null; name: string }) => void;
+}) {
+  const inputId = useId();
+  const listId = useId();
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const seq = useRef(0);
+  const [options, setOptions] = useState<PlayerSuggestion[]>([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, []);
+
+  useEffect(() => {
+    const q = value.name.trim();
+    if (value.id || q.length < 2 || disabled) return;
+    const id = ++seq.current;
+    const timer = setTimeout(() => {
+      void request('search_players', matchId, { query: q }).then(
+        rows => {
+          if (seq.current !== id || !Array.isArray(rows)) return;
+          setOptions(rows as PlayerSuggestion[]);
+          setOpen(rows.length > 0);
+          setActive(-1);
+        },
+        () => { if (seq.current === id) { setOptions([]); setOpen(false); } }
+      );
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [matchId, value.id, value.name, disabled]);
+
+  function pick(option: PlayerSuggestion) {
+    onChange({ id: option.id, name: option.name });
+    setOptions([]); setOpen(false); setActive(-1);
+  }
+  const showList = open && !value.id && !disabled && value.name.trim().length >= 2 && options.length > 0;
+
+  return <div className="autocomplete-wrap" ref={wrapRef}>
+    <label htmlFor={inputId}>{label}</label>
+    <input id={inputId} name={name} required minLength={2} maxLength={60} pattern="[^+0-9]+"
+      placeholder={placeholder} autoComplete={autoComplete} disabled={disabled}
+      value={value.name} role="combobox" aria-autocomplete="list" aria-expanded={showList} aria-controls={showList ? listId : undefined}
+      aria-activedescendant={showList && active >= 0 ? `${listId}-${active}` : undefined}
+      onChange={e => {
+        const next = e.target.value;
+        if (next.trim().length < 2) { setOptions([]); setOpen(false); setActive(-1); }
+        onChange({ id: null, name: next });
+      }}
+      onFocus={() => { if (options.length > 0 && !value.id && value.name.trim().length >= 2) setOpen(true); }}
+      onKeyDown={e => {
+        if (!showList) return;
+        if (e.key === 'ArrowDown') { e.preventDefault(); setActive(i => (i + 1) % options.length); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(i => (i <= 0 ? options.length - 1 : i - 1)); }
+        else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(options[active]); }
+        else if (e.key === 'Escape') { setOpen(false); setActive(-1); }
+      }} />
+    {showList && <ul id={listId} role="listbox" aria-label={`Sugerencias para ${label}`} className="autocomplete-list">
+      {options.map((option, index) => <li key={option.id} id={`${listId}-${index}`} role="option" aria-selected={active === index}>
+        <button type="button" className={`autocomplete-option${active === index ? ' is-active' : ''}`}
+          onMouseDown={e => e.preventDefault()} onClick={() => pick(option)}>
+          <span>{option.name}</span><small>Ficha en padrón</small>
+        </button>
+      </li>)}
+    </ul>}
+    {value.id && <small className="autocomplete-hint">Ficha existente seleccionada · quedará pendiente de aprobación. <button type="button" className="autocomplete-clear" disabled={disabled} onClick={() => onChange({ id: null, name: '' })}>Cambiar</button></small>}
+  </div>;
 }
 
 const normalizeName = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');

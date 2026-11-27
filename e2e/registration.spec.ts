@@ -50,6 +50,7 @@ test('cuatro cambios, dos mensajes con un enlace y registro propio con acompaña
     await expect(visitor.getByRole('button', { name: 'Efectivo', exact: true })).toHaveCount(0);
     expect(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
+    await page.getByRole('button', { name: 'Convocatoria', exact: true }).click();
     await page.getByRole('button', { name: 'Actualizar', exact: true }).click();
     const requests = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Solicitudes de inscripción', exact: true }) });
     await expect(requests.getByRole('button', { name: 'Aprobar', exact: true })).toHaveCount(2);
@@ -80,5 +81,32 @@ test('cuatro cambios, dos mensajes con un enlace y registro propio con acompaña
     await visitor.goto(`${url}?grupo=invitados`);
     await expect(visitor.getByRole('heading', { name: 'Tu inscripción', exact: true })).toBeVisible();
     await expect(visitor.getByLabel('Voy a llevar un invitado', { exact: true })).toBeVisible();
+
+    // Autocomplete reutilizando fichas del padrón en ambos campos
+    const selfInput = visitor.getByLabel('Tu nombre y apellido', { exact: true });
+    await selfInput.fill('Juli');
+    await visitor.getByRole('listbox', { name: 'Sugerencias para Tu nombre y apellido' }).getByRole('button', { name: /Julián/ }).click();
+    await expect(visitor.getByText(/Ficha existente seleccionada/)).toBeVisible();
+
+    await visitor.getByLabel('Voy a llevar un invitado', { exact: true }).check();
+    const guestInput = visitor.getByLabel('Nombre y apellido de tu invitado', { exact: true });
+    await guestInput.fill('Esteb');
+    await visitor.getByRole('listbox', { name: 'Sugerencias para Nombre y apellido de tu invitado' }).getByRole('button', { name: /Esteban/ }).click();
+    await visitor.screenshot({ path: info.outputPath('registro-autocomplete.png') });
+    await visitor.getByRole('button', { name: 'Solicitar inscripción', exact: true }).click();
+    await expect(visitor.getByText('Solicitud enviada, pendiente de aprobación', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Convocatoria', exact: true }).click();
+    await page.getByRole('button', { name: 'Actualizar', exact: true }).click();
+    const julianId = testRoster.players.find(p => p.name === 'Julián')!.id;
+    const estebanId = testRoster.players.find(p => p.name === 'Esteban')!.id;
+    for (const [name, expectedId] of [['Julián', julianId], ['Esteban', estebanId]]) {
+      const form = requests.locator('form').filter({ has: page.getByRole('heading', { name: new RegExp(`^${name}`) }) });
+      await expect(form.getByLabel('¿Ya existe? Reutiliza su ficha', { exact: true })).toHaveValue(expectedId);
+      await form.getByRole('button', { name: 'Aprobar', exact: true }).click();
+      await expect(form).toHaveCount(0);
+    }
+    await expect(page.getByText('2/14', { exact: true })).toBeVisible();
+    await expect(page.getByText('2/4', { exact: true })).toBeVisible();
   } finally { await visitor.close(); }
 });

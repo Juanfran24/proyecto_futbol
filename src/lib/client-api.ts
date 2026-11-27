@@ -6,7 +6,7 @@ export class PromotionRejected extends Error {}
 export class PromotionSessionChanged extends Error {}
 
 export async function request(action: string, mid: string | null, args: Args = {}, key?: string) {
-  const controller = ['view', 'promote_confirmed_sub', 'demote_confirmed_starter'].includes(action) ? new AbortController() : null;
+  const controller = ['view', 'search_players', 'promote_confirmed_sub', 'demote_confirmed_starter'].includes(action) ? new AbortController() : null;
   const timeout = controller ? setTimeout(() => controller.abort(), 12000) : undefined;
   try {
     const res = await fetch('/api/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, mid, args, key }), cache: 'no-store', signal: controller?.signal });
